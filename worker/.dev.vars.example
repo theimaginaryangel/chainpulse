@@ -1,3 +1,3 @@
 # Copy to .dev.vars and paste your GetBlock Ethereum JSON-RPC endpoint
-# Never commit .dev.vars to git
-GETBLOCK_RPC_URL=https://go.getblock.io/YOUR_GETBLOCK_API_KEY
+# Never commit .dev.vars to git. If unset or rate-limited, the Worker falls back to FALLBACK_RPC_URL.
+GETBLOCK_RPC_URL=https://shared.us-east-1.getblock.io/YOUR_GETBLOCK_TOKEN

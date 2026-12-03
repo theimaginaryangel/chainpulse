@@ -32,7 +32,7 @@ services:
       REDIS_URL: "redis://redis:6379/0"
       NATS_URL: "nats://nats:4222"
       CHAIN_NAME: "${CHAIN_NAME:-Ethereum Mainnet}"
-      POLL_INTERVAL_SECONDS: "${POLL_INTERVAL_SECONDS:-8}"
+      POLL_INTERVAL_SECONDS: "${POLL_INTERVAL_SECONDS:-12}"
     ports:
       - "8080:8080"
     depends_on:
