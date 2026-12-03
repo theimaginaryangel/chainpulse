@@ -61,7 +61,7 @@ flowchart LR
 chainpulse/
 ├── worker/                 # Cloudflare Worker JSON-RPC proxy (TypeScript, wrangler.toml)
 ├── api/                    # Go 1.26 service (poller, Redis/NATS store, WS hub, REST API, tests)
-├── web/                    # Next.js App Router dashboard (TypeScript, Tailwind, shadcn/ui)
+├── web/                    # Next.js App Router dashboard (TypeScript, Tailwind v4, HeroUI v3)
 ├── k8s/                    # Kubernetes Deployment & Service manifests for the Go API
 ├── .github/workflows/      # CI: go vet, go test -race, and GHCR Docker image publish
 └── docker-compose.yml      # One-command local stack (Redis + NATS + Go API + Next.js)

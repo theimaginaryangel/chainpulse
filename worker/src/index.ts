@@ -50,7 +50,7 @@ function corsHeaders(correlationId: string): Headers {
   headers.set("Access-Control-Allow-Headers", "Content-Type, X-Correlation-Id");
   headers.set(
     "Access-Control-Expose-Headers",
-    "X-Cache, X-Upstream-Latency-Ms, X-Correlation-Id, Retry-After"
+    "X-Cache, X-Upstream, X-Upstream-Latency-Ms, X-Correlation-Id, Retry-After"
   );
   headers.set("X-Correlation-Id", correlationId);
   return headers;
@@ -364,8 +364,16 @@ export default {
       }
     }
 
-    const upstreamUrl = (env.GETBLOCK_RPC_URL || "").trim() || env.FALLBACK_RPC_URL;
-    if (!upstreamUrl) {
+    const primaryUrl = (env.GETBLOCK_RPC_URL || "").trim();
+    const fallbackUrl = (env.FALLBACK_RPC_URL || "").trim();
+    const candidates: Array<{ label: "getblock" | "fallback"; url: string }> = [];
+    if (primaryUrl) {
+      candidates.push({ label: "getblock", url: primaryUrl });
+    }
+    if (fallbackUrl && fallbackUrl !== primaryUrl) {
+      candidates.push({ label: "fallback", url: fallbackUrl });
+    }
+    if (candidates.length === 0) {
       return rpcErrorResponse(
         reqId,
         -32603,
@@ -376,64 +384,97 @@ export default {
       );
     }
 
-    const startedAt = Date.now();
-    let upstreamRes: Response;
-    try {
-      upstreamRes = await fetch(upstreamUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: reqId,
-          method: rpcReq.method,
-          params,
-        }),
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
-    } catch (err) {
-      const latencyMs = Date.now() - startedAt;
-      console.error(
-        JSON.stringify({
-          level: "error",
-          event: "upstream_fetch_failed",
-          correlation_id: correlationId,
-          method: rpcReq.method,
-          upstream_latency_ms: latencyMs,
-          error: err instanceof Error ? err.message : "unknown_error",
-        })
-      );
-      return rpcErrorResponse(
-        reqId,
-        -32000,
-        "Upstream RPC request failed or timed out",
-        502,
-        correlationId,
-        {
-          "X-Cache": "MISS",
-          "X-Upstream-Latency-Ms": String(latencyMs),
+    const requestBodyJson = JSON.stringify({
+      jsonrpc: "2.0",
+      id: reqId,
+      method: rpcReq.method,
+      params,
+    });
+
+    let upstreamRes: Response | null = null;
+    let usedUpstream: "getblock" | "fallback" = candidates[0].label;
+    let latencyMs = 0;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      const hasFallback = i < candidates.length - 1;
+      const startedAt = Date.now();
+      try {
+        const res = await fetch(candidate.url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: requestBodyJson,
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        });
+        latencyMs = Date.now() - startedAt;
+        usedUpstream = candidate.label;
+
+        // Fail over to secondary RPC if primary hits quota/rate-limit (402/429) or 5xx
+        if (!res.ok && hasFallback && (res.status === 402 || res.status === 429 || res.status >= 500)) {
+          console.error(
+            JSON.stringify({
+              level: "warn",
+              event: "upstream_failover",
+              correlation_id: correlationId,
+              method: rpcReq.method,
+              from: candidate.label,
+              upstream_status: res.status,
+              upstream_latency_ms: latencyMs,
+            })
+          );
+          continue;
         }
-      );
+        upstreamRes = res;
+        break;
+      } catch (err) {
+        latencyMs = Date.now() - startedAt;
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: hasFallback ? "upstream_failover_exception" : "upstream_fetch_failed",
+            correlation_id: correlationId,
+            method: rpcReq.method,
+            upstream: candidate.label,
+            upstream_latency_ms: latencyMs,
+            error: err instanceof Error ? err.message : "unknown_error",
+          })
+        );
+        if (!hasFallback) {
+          return rpcErrorResponse(
+            reqId,
+            -32000,
+            "Upstream RPC request failed or timed out",
+            502,
+            correlationId,
+            {
+              "X-Cache": "MISS",
+              "X-Upstream-Latency-Ms": String(latencyMs),
+            }
+          );
+        }
+      }
     }
 
-    const latencyMs = Date.now() - startedAt;
-    if (!upstreamRes.ok) {
+    if (!upstreamRes || !upstreamRes.ok) {
+      const status = upstreamRes?.status ?? 502;
       console.error(
         JSON.stringify({
           level: "error",
           event: "upstream_http_error",
           correlation_id: correlationId,
           method: rpcReq.method,
-          upstream_status: upstreamRes.status,
+          upstream: usedUpstream,
+          upstream_status: status,
           upstream_latency_ms: latencyMs,
         })
       );
       return rpcErrorResponse(
         reqId,
         -32000,
-        `Upstream RPC returned HTTP ${upstreamRes.status}`,
+        `Upstream RPC returned HTTP ${status}`,
         502,
         correlationId,
         {
@@ -484,6 +525,7 @@ export default {
         event: "rpc_proxy",
         correlation_id: correlationId,
         method: rpcReq.method,
+        upstream: usedUpstream,
         cache: "MISS",
         upstream_latency_ms: latencyMs,
       })
@@ -492,6 +534,7 @@ export default {
     const headers = corsHeaders(correlationId);
     headers.set("Content-Type", "application/json; charset=utf-8");
     headers.set("X-Cache", "MISS");
+    headers.set("X-Upstream", usedUpstream);
     headers.set("X-Upstream-Latency-Ms", String(latencyMs));
     return new Response(responseJson, { status: 200, headers });
   },
