@@ -1,95 +1,102 @@
 # ChainPulse
 
-Live Ethereum/BSC block, gas, and JSON-RPC telemetry console powered by **GetBlock JSON-RPC**, **Cloudflare Workers**, **Go 1.26**, **NATS**, **Redis**, **WebSockets**, and **Next.js**.
+[![CI & Publish API Image](https://github.com/theimaginaryangel/chainpulse/actions/workflows/ci.yml/badge.svg)](https://github.com/theimaginaryangel/chainpulse/actions/workflows/ci.yml)
 
-## Architecture
+**ChainPulse** is a live Ethereum block, gas, and JSON-RPC telemetry monitor. It polls real mainnet blocks through an edge RPC proxy, fans updates out over NATS and WebSockets, and renders live chain health and address/transaction lookups in a dark operator console.
+
+- **Live Dashboard:** https://chainpulse-five.vercel.app *(custom domain: `rpc.bennyduah.com`)*
+- **Live API Readiness:** https://api-production-d6c6e66d.up.railway.app/readyz
+- **Stack:** Go 1.26 · NATS · Redis · Cloudflare Workers · WebSockets · Next.js (TypeScript) · Docker · Kubernetes
+
+---
+
+## How It Works
 
 ```mermaid
 flowchart LR
-  UI["Next.js Dashboard (Vercel)"] -- "WebSocket /ws & REST /api/*" --> API["Go 1.26 Telemetry API (Railway / K8s)"]
-  API -- "Publish chainpulse.blocks.new" --> NATS["NATS Pub/Sub"]
-  NATS -- "Fan-out to WS Hub" --> API
-  API -- "Cache 25 head blocks + history" --> Redis["Redis 7"]
-  API -- "JSON-RPC (5s timeout + backoff)" --> Edge["Cloudflare Worker RPC Proxy"]
-  Edge -- "Allowlist · Rate Limit · Edge Cache" --> GetBlock["GetBlock Ethereum JSON-RPC"]
+  UI["Next.js Dashboard<br/>(Vercel)"] <-->|"WebSocket /ws + REST"| API["Go 1.26 API<br/>(Railway / K8s)"]
+  API -->|"Pub/Sub: chainpulse.blocks.new"| NATS["NATS 2"]
+  NATS -->|"Fan-out to WS Hub"| API
+  API <-->|"Head 25 blocks + history"| Redis["Redis 7"]
+  API -->|"JSON-RPC (5s timeout)"| Edge["Cloudflare Worker<br/>Edge RPC Proxy"]
+  Edge -->|"Allowlist · Cache · Rate Limit"| RPC["GetBlock / Ethereum RPC"]
 ```
 
-## Production Engineering Highlights
+1. **Edge Proxy (`worker/`):** Sits in front of GetBlock's JSON-RPC endpoint. It hides the API key, blocks unsafe RPC methods, caches finalized blocks and receipts at the edge, and returns `X-Cache`, `X-Upstream-Latency-Ms`, and `X-Correlation-Id` headers.
+2. **Backend Service (`api/`):** A single Go 1.26 binary polls the head block and gas price every 8 seconds, deduplicates blocks by number, saves the last 25 blocks and latency history in Redis, and publishes new blocks to NATS (`chainpulse.blocks.new`).
+3. **Live Stream (`api/internal/hub`):** A WebSocket hub listens to NATS, sends an immediate snapshot when a client connects, and pushes every new block live.
+4. **Operator Console (`web/`):** A Next.js dashboard displays the latest block, gas/base fee, edge cache hit rate, P95 RPC latency, a live gas/latency chart, a scrolling block feed, and a single-box wallet address or transaction hash lookup.
 
-- **Edge Security & Caching (`worker/`)**: Strictly allowlists 7 read-only EVM RPC methods (`403` otherwise), bounds request bodies (`413`), enforces per-IP rate limiting (`429` + `Retry-After`), caches immutable blocks/receipts via Cloudflare Cache API, propagates `X-Correlation-Id`, and emits `X-Cache` & `X-Upstream-Latency-Ms` without ever exposing upstream API keys.
-- **Resilient Go Backend (`api/`)**: Single Go 1.26 binary with 5s outbound RPC timeouts, bounded exponential backoff + jitter, block-number deduplication, NATS pub/sub fan-out, Redis head-block snapshot caching with automatic in-memory fallback, bounded per-client WebSocket send buffers that shed slow consumers without blocking the hub, structured JSON `slog` logs, `/healthz` + `/readyz` probes, and `SIGTERM` graceful drain.
-- **Operator Telemetry Console (`web/`)**: Dark Linear/Vercel-inspired Next.js App Router dashboard with `shadcn/ui` primitives, live WebSocket auto-reconnect + REST fallback, P95 latency & cache-hit KPIs, lightweight SVG gas/latency sparkline, live block table, and 1-box Wallet Address / Tx Hash Lookup.
+---
 
-## Repository Layout
+## Production Safeguards
+
+| Failure / Risk | How ChainPulse Handles It |
+| :--- | :--- |
+| **Exposed RPC keys or method abuse** | Worker keeps `GETBLOCK_RPC_URL` as a server secret, strictly allowlists 7 read-only EVM methods (`403` otherwise), caps bodies at 16 KB (`413`), and enforces per-IP rate limits (`429` + `Retry-After`). |
+| **Upstream RPC hangs or errors** | Every outbound call has a hard 5-second timeout. The poller retries with bounded exponential backoff + jitter (2s to 30s) and never crashes. |
+| **Duplicate block events** | Blocks are deduplicated by block number before publishing to NATS or WebSockets. |
+| **Slow WebSocket clients** | Each client has a bounded 16-message buffer. Stalled clients are disconnected cleanly without blocking healthy subscribers. |
+| **Redis or NATS downtime** | The Go API falls back automatically to an in-memory ring buffer and local broadcast channel, reporting `degraded-fallback` on `/readyz` while keeping the UI alive. |
+| **Debugging at 2 AM** | Every request propagates `X-Correlation-Id` across Go JSON `slog` logs and Cloudflare Workers Logs/Traces, alongside P95 tail latency and `/healthz` + `/readyz` probes. |
+| **Safe deploys** | Handles `SIGTERM` / `SIGINT` with a 10-second connection drain and includes non-root Dockerfiles + Kubernetes manifests. |
+
+---
+
+## API Reference
+
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /ws` | Live WebSocket stream (initial `snapshot` on connect, then `block` updates; ping/pong heartbeat) |
+| `GET /api/blocks` | Latest 25 cached blocks, current gas/base fee (Gwei), edge cache hit %, P95 latency, and chart history |
+| `GET /api/lookup?q=<0x...>` | Strict hex validation (`400` on invalid input); fetches ETH balance (40-hex address) or tx receipt (64-hex hash) |
+| `GET /healthz` | Liveness check (`200 OK`) |
+| `GET /readyz` | Readiness status for Redis, NATS, poller health, and active WebSocket clients |
+
+---
+
+## Repository Structure
 
 ```text
 chainpulse/
-├── worker/          # Cloudflare Worker edge JSON-RPC proxy (TypeScript, wrangler.toml)
-├── api/             # Go 1.26 poller, NATS + Redis store, WebSocket hub, REST API, Dockerfile
-├── web/             # Next.js App Router dark telemetry console (TypeScript, Tailwind, shadcn/ui)
-├── k8s/             # Kubernetes Deployment & Service manifests for the Go API
-└── docker-compose.yml
+├── worker/                 # Cloudflare Worker JSON-RPC proxy (TypeScript, wrangler.toml)
+├── api/                    # Go 1.26 service (poller, Redis/NATS store, WS hub, REST API, tests)
+├── web/                    # Next.js App Router dashboard (TypeScript, Tailwind, shadcn/ui)
+├── k8s/                    # Kubernetes Deployment & Service manifests for the Go API
+├── .github/workflows/      # CI: go vet, go test -race, and GHCR Docker image publish
+└── docker-compose.yml      # One-command local stack (Redis + NATS + Go API + Next.js)
 ```
 
-## Local Development
+---
 
-### Option A — Full Stack with Docker Compose
+## Run Locally
+
+**Full stack with Docker:**
 ```bash
 docker compose up --build
 ```
-Open `http://localhost:3000`. API health: `http://localhost:8080/readyz`.
+Dashboard: `http://localhost:3000` · API: `http://localhost:8080/readyz`
 
-### Option B — Run Services Individually
-1. **Cloudflare Worker (Edge RPC Proxy):**
+**Run tests & typechecks:**
+```bash
+cd api && go test -race -v ./...      # Block dedup, lookup validation, WS slow-client shedding, Redis/NATS fallback
+cd worker && npm run typecheck        # Cloudflare Worker TypeScript check
+cd web && npm run typecheck && npm run build
+```
+
+---
+
+## Deploy
+
+1. **Cloudflare Worker (`worker/`):**
    ```bash
    cd worker
-   cp .dev.vars.example .dev.vars   # Optional: add your GetBlock RPC URL (uses public ETH fallback if unset)
-   npm install
-   npm run dev                      # Runs on http://127.0.0.1:8787
+   npx wrangler login
+   npx wrangler secret put GETBLOCK_RPC_URL   # Paste your GetBlock JSON-RPC endpoint
+   npx wrangler deploy
    ```
-2. **Go API:**
-   ```bash
-   cd api
-   RPC_URL=http://127.0.0.1:8787 go run ./cmd/chainpulse
-   # Run tests with race detector:
-   go test -race -v ./...
-   ```
-3. **Next.js Dashboard:**
-   ```bash
-   cd web
-   npm install
-   npm run dev                      # Runs on http://localhost:3000
-   ```
-
-## Deployment Guide
-
-### 1. Deploy Edge RPC Proxy to Cloudflare Workers
-```bash
-cd worker
-npx wrangler login
-npx wrangler secret put GETBLOCK_RPC_URL   # Paste your GetBlock JSON-RPC URL
-npx wrangler deploy
-```
-Copy your deployed Worker URL (e.g., `https://chainpulse-rpc-proxy.<your-subdomain>.workers.dev`).
-
-### 2. Deploy Go API + Redis + NATS to Railway
-1. Create a new Railway project and add **Redis** from the template catalog.
-2. Add a **NATS** service using Docker image `nats:2-alpine` (internal port `4222`).
-3. Add a service from your GitHub repo with **Root Directory** set to `api` (Railway auto-detects `api/Dockerfile`).
-4. Configure environment variables on the `api` service:
-   - `RPC_URL` = your Cloudflare Worker URL
-   - `REDIS_URL` = `${{Redis.REDIS_URL}}`
-   - `NATS_URL` = `nats://nats.railway.internal:4222`
-   - `CHAIN_NAME` = `Ethereum Mainnet` (or `BNB Smart Chain`)
-   - `POLL_INTERVAL_SECONDS` = `8`
-5. Generate a public Railway domain (e.g., `api-chainpulse.up.railway.app`).
-
-### 3. Deploy Dashboard to Vercel (`rpc.bennyduah.com`)
-```bash
-cd web
-npx vercel link
-npx vercel env add NEXT_PUBLIC_API_URL production   # https://<your-railway-api-domain>
-npx vercel env add NEXT_PUBLIC_WS_URL production    # wss://<your-railway-api-domain>/ws
-npx vercel --prod
-```
-Bind your custom subdomain (`rpc.bennyduah.com`) in **Vercel → Project Settings → Domains**.
+2. **Go API + Redis + NATS (`api/` on Railway):**
+   - Deploy `redis:7-alpine`, `nats:2-alpine`, and `ghcr.io/theimaginaryangel/chainpulse-api:latest` (auto-built on every push to `main` via GitHub Actions).
+   - Set `RPC_URL` (your Worker URL), `REDIS_URL`, `NATS_URL`, `CHAIN_NAME`, and `POLL_INTERVAL_SECONDS=8`.
+3. **Next.js Dashboard (`web/` on Vercel):**
+   - Link this repo with Root Directory `web`, set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` to your Railway API URL, and attach your domain (`rpc.bennyduah.com`).
