@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+web/.next/
+web/out/
+*.tsbuildinfo
+
+# Cloudflare Worker
+worker/.wrangler/
+worker/.dev.vars
+worker/dist/
+
+# Go
+api/bin/
+*.exe
+*.test
+*.out
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,25 @@
+name = "chainpulse-rpc-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-03"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+FALLBACK_RPC_URL = "https://ethereum-rpc.publicnode.com"
+RATE_LIMIT_MAX = "120"
+RATE_LIMIT_WINDOW_MS = "60000"
+MAX_BODY_BYTES = "16384"
+
+# Set GetBlock secret in production via:
+#   npx wrangler secret put GETBLOCK_RPC_URL
+# For local dev, put GETBLOCK_RPC_URL in worker/.dev.vars (gitignored).
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
