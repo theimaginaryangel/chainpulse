@@ -88,7 +88,7 @@ func (c *Client) Call(ctx context.Context, correlationID, method string, params 
 
 	started := time.Now()
 	resp, err := c.httpClient.Do(req)
-	measuredMs := time.Since(started).Milliseconds()
+	measuredMs := max(time.Since(started).Milliseconds(), 1)
 	if err != nil {
 		return CallMeta{LatencyMs: measuredMs, Cache: "MISS"}, fmt.Errorf("rpc %s request failed: %w", method, err)
 	}
@@ -100,9 +100,11 @@ func (c *Client) Call(ctx context.Context, correlationID, method string, params 
 	}
 
 	latencyMs := measuredMs
-	if hdr := strings.TrimSpace(resp.Header.Get("X-Upstream-Latency-Ms")); hdr != "" {
-		if parsed, parseErr := strconv.ParseInt(hdr, 10, 64); parseErr == nil && parsed >= 0 {
-			latencyMs = parsed
+	if cacheStatus != "HIT" {
+		if hdr := strings.TrimSpace(resp.Header.Get("X-Upstream-Latency-Ms")); hdr != "" {
+			if parsed, parseErr := strconv.ParseInt(hdr, 10, 64); parseErr == nil && parsed > 0 {
+				latencyMs = parsed
+			}
 		}
 	}
 	meta := CallMeta{LatencyMs: latencyMs, Cache: cacheStatus}

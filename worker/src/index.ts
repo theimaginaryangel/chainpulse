@@ -343,8 +343,10 @@ export default {
     const cacheKey = cacheTtl > 0 ? await buildCacheRequest(rpcReq.method, params) : null;
 
     if (cacheKey) {
+      const cacheStartedAt = Date.now();
       const cached = await cache.match(cacheKey);
       if (cached) {
+        const edgeHitMs = Math.max(1, Date.now() - cacheStartedAt);
         const cachedPayload = (await cached.json()) as JsonRpcResponse;
         cachedPayload.id = reqId;
         console.log(
@@ -354,11 +356,13 @@ export default {
             correlation_id: correlationId,
             method: rpcReq.method,
             cache: "HIT",
+            edge_cache_latency_ms: edgeHitMs,
             upstream_latency_ms: 0,
           })
         );
         return jsonResponse(cachedPayload, 200, correlationId, {
           "X-Cache": "HIT",
+          "X-Upstream": "edge-cache",
           "X-Upstream-Latency-Ms": "0",
         });
       }

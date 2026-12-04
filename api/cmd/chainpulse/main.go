@@ -27,7 +27,7 @@ func main() {
 	redisURL := os.Getenv("REDIS_URL")
 	natsURL := os.Getenv("NATS_URL")
 	chain := envOrDefault("CHAIN_NAME", "Ethereum Mainnet")
-	pollSeconds := envIntOrDefault("POLL_INTERVAL_SECONDS", 8)
+	pollSeconds := envIntOrDefault("POLL_INTERVAL_SECONDS", 12)
 
 	logger.Info("starting chainpulse api",
 		"port", port,

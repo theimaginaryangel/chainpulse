@@ -79,7 +79,7 @@ func TestHTTPEndpointsLookupAndHealth(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Cache", "HIT")
-		w.Header().Set("X-Upstream-Latency-Ms", "18")
+		w.Header().Set("X-Upstream-Latency-Ms", "0")
 
 		switch body.Method {
 		case "eth_getBalance":
@@ -131,6 +131,9 @@ func TestHTTPEndpointsLookupAndHealth(t *testing.T) {
 	}
 	if lookupResp.BalanceEth != "2.500000" || lookupResp.CacheStatus != "HIT" {
 		t.Fatalf("unexpected lookup response: %+v", lookupResp)
+	}
+	if lookupResp.UpstreamLatencyMs < 1 {
+		t.Fatalf("expected non-zero measured round-trip latency on edge cache HIT, got %d ms", lookupResp.UpstreamLatencyMs)
 	}
 
 	// 3. /api/blocks returns the polled block

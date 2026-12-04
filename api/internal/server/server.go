@@ -37,7 +37,7 @@ type Server struct {
 
 func New(logger *slog.Logger, rpcClient *rpc.Client, st *store.Store, wsHub *hub.Hub, pollInterval time.Duration) *Server {
 	if pollInterval < 2*time.Second {
-		pollInterval = 8 * time.Second
+		pollInterval = 12 * time.Second
 	}
 	return &Server{
 		logger:       logger,
